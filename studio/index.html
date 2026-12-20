@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="fa" dir="rtl">
 <head>
   <meta charset="utf-8">
@@ -85,7 +85,16 @@
       for(let octave=3;octave<=5;octave++)for(const pitchClass of [...new Set(scale.map(note=>note%12))]){const midi=octave*12+pitchClass,freq=440*Math.pow(2,(midi-69)/12),omega=2*Math.PI*freq/sampleRate,coefficient=2*Math.cos(omega);let s0=0,s1=0,s2=0;for(let i=0;i<size;i++){s0=mono[start+i]+coefficient*s1-s2;s2=s1;s1=s0}const power=s1*s1+s2*s2-coefficient*s1*s2;if(power>best){best=power;bestMidi=midi}}
       return bestMidi}
     const pitches=unique.map(time=>goertzelPitch(time));
-    return {bpm:Math.round(bpm),duration:Number(duration.toFixed(2)),beats:unique,notes:pitches};
+    const types=[],durations=[];
+    for(let i=0;i<unique.length;i++){
+      const current=unique[i],gap=i+1<unique.length?unique[i+1]-current:beat;
+      const frameIndex=Math.max(0,Math.min(length-1,Math.round(current/step)));
+      const localStrength=onset[frameIndex]||0;
+      if(gap<beat*.48){types.push('beat');durations.push(0)}
+      else if(gap>beat*1.35&&localStrength>=softThreshold*.82){types.push('hold');durations.push(Number(Math.min(2.4,Math.max(.65,gap*.72)).toFixed(3)))}
+      else{types.push('tap');durations.push(0)}
+    }
+    return {bpm:Math.round(bpm),duration:Number(duration.toFixed(2)),beats:unique,notes:pitches,types,durations};
   }
   function fileChanged(){audioFile=audioInput.files[0]||null;chart=null;publishButton.disabled=true;$('resultCard').classList.add('hidden');$('previewAudio').disabled=!audioFile;if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=audioFile?URL.createObjectURL(audioFile):null;status('analysisStatus','');}
   audioInput.addEventListener('change',fileChanged);
@@ -123,7 +132,7 @@
       if(coverFile){$('publishFill').style.width='52%';logLine('بارگذاری تصویر کاور');const cover64=await fileBase64(coverFile);const coverPath=`covers/${id}.${coverFile.name.toLowerCase().split('.').pop()||'jpg'}`;const coverResult=await putFile(coverPath,cover64,`افزودن کاور ${$('title').value.trim()}`);coverUrl=coverResult.content?.download_url||`https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${coverPath}`}
       $('publishFill').style.width='76%';logLine('به‌روزرسانی فهرست آهنگ‌های بازی');let index=await api('catalog/index.json',{query:true});let catalog={schema:1,songs:[]};if(index?.content)try{catalog=JSON.parse(decodeUtf8Base64(index.content))}catch(_){throw Error('فهرست catalog/index.json خوانده نشد؛ فایل را بررسی کن.')};if(!Array.isArray(catalog.songs))catalog.songs=[];
       const normalize=value=>String(value||'').trim().replace(/\s+/g,' ').toLocaleLowerCase('fa-IR');const title=$('title').value.trim(),artist=$('artist').value.trim();const replaced=catalog.songs.filter(item=>normalize(item.title)===normalize(title)&&normalize(item.artist)===normalize(artist)).length;
-      catalog.songs=catalog.songs.filter(item=>normalize(item.title)!==normalize(title)||normalize(item.artist)!==normalize(artist));catalog.songs.push({id,title,artist,category:$('category').value,mode:$('mode').value,bpm:chart.bpm,durationSeconds:chart.duration,audioUrl,coverUrl,beats:chart.beats,notes:chart.notes});catalog.schema=1;catalog.updatedAt=new Date().toISOString();
+      catalog.songs=catalog.songs.filter(item=>normalize(item.title)!==normalize(title)||normalize(item.artist)!==normalize(artist));catalog.songs.push({id,title,artist,category:$('category').value,mode:$('mode').value,bpm:chart.bpm,durationSeconds:chart.duration,audioUrl,coverUrl,beats:chart.beats,notes:chart.notes,types:chart.types,durations:chart.durations});catalog.schema=1;catalog.updatedAt=new Date().toISOString();
       $('publishFill').style.width='91%';await putFile('catalog/index.json',btoa(unescape(encodeURIComponent(JSON.stringify(catalog,null,2)))),`انتشار فهرست آهنگ ${title}`,index?.sha);$('publishFill').style.width='100%';logLine(replaced?'نسخهٔ قبلی این آهنگ جایگزین شد':'آهنگ تازه به فهرست اضافه شد');const catalogUrl=`https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/catalog/index.json`;status('publishStatus',replaced?`آهنگ و مسیر تازه منتشر شدند و نسخهٔ قبلی «${title}» جایگزین شد. بازی آن را خودکار دریافت می‌کند.`:`آهنگ و مرحله منتشر شدند. بازی آن را خودکار دریافت می‌کند.`,'good');
     }catch(error){logLine(`خطا: ${error.message||error}`);status('publishStatus',`انتشار کامل نشد: ${error.message||error}\nاگر فایل آهنگ بارگذاری شده باشد ولی فهرست به‌روز نشده باشد، دوباره انتشار را بزن؛ مسیرها تکراری نمی‌شوند.`,'error')}finally{publishButton.disabled=!chart;$('publishMeter').style.display='block'}
   });
@@ -131,3 +140,4 @@
 </script>
 </body>
 </html>
+
