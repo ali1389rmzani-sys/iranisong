@@ -59,7 +59,7 @@
   $('rememberToken').addEventListener('change',persistToken);
   $('forgetToken').addEventListener('click',()=>{try{localStorage.removeItem(tokenStorageKey)}catch(_){}$('token').value='';$('rememberToken').checked=false;$('forgetToken').classList.add('hidden');$('connectionStatus').textContent='اتصال ذخیره‌شده پاک شد.'});
   $('connect').addEventListener('click',checkConnection);
-  try{const savedToken=localStorage.getItem(tokenStorageKey);if(savedToken){$('token').value=savedToken;$('rememberToken').checked=true;$('forgetToken').classList.remove('hidden');checkConnection()}}catch(_){$('connectionStatus').textContent='ذخیره‌سازی محلی در دسترس نیست؛ برای این نشست توکن را وارد کن.'}
+  try{const savedToken=localStorage.getItem(tokenStorageKey);if(savedToken){$('token').value=savedToken;$('rememberToken').checked=true;$('forgetToken').classList.remove('hidden');$('connectionStatus').textContent='توکن ذخیره شده است؛ اتصال فقط هنگام انتشار بررسی می‌شود.'}}catch(_){$('connectionStatus').textContent='ذخیره‌سازی محلی در دسترس نیست؛ برای این نشست توکن را وارد کن.'}
   function fileBase64(file){return file.arrayBuffer().then(buffer=>{const bytes=new Uint8Array(buffer);let binary='';const chunk=0x8000;for(let i=0;i<bytes.length;i+=chunk)binary+=String.fromCharCode(...bytes.subarray(i,Math.min(i+chunk,bytes.length)));return btoa(binary)})}
   function decodeUtf8Base64(content){const bytes=Uint8Array.from(atob(content.replace(/\s/g,'')),c=>c.charCodeAt(0));return new TextDecoder().decode(bytes)}
   function safePath(path){return path.split('/').map(encodeURIComponent).join('/')}
