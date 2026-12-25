@@ -92,7 +92,7 @@
       const current=unique[i],gap=i+1<unique.length?unique[i+1]-current:beat;
       const frameIndex=Math.max(0,Math.min(length-1,Math.round(current/step)));
       const localStrength=onset[frameIndex]||0;
-      if(gap<beat*.48){types.push('zigzag');durations.push(Number(Math.min(7.5,Math.max(.65,beat*.72)).toFixed(3)))}
+      if(gap<beat*.48){types.push('zigzag');durations.push(Number(Math.min(1.2,Math.max(.28,beat*.55)).toFixed(3)))}
       else if(gap>beat*1.35&&localStrength>=softThreshold*.82){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,gap*.88)).toFixed(3)))}
       else{types.push('tap');durations.push(0)}
     }
