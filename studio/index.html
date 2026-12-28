@@ -79,10 +79,34 @@
     for(let phase=0;phase<subdivision;phase+=.01){let score=0;for(let t=phase;t<Math.min(duration,12);t+=subdivision){const center=Math.round(t/step);let peak=0;for(let i=Math.max(0,center-windowFrames);i<=Math.min(length-1,center+windowFrames);i++)peak=Math.max(peak,onset[i]);score+=peak}if(score>bestPhaseScore){bestPhaseScore=score;bestPhase=phase}}
     const softThreshold=Math.max(threshold*.42,positive.length?positive[Math.floor((positive.length-1)*.18)]:0),candidates=[];
     function periodicity(time){const decimation=Math.max(1,Math.ceil(sampleRate/12000)),count=Math.min(720,Math.floor(sampleRate*.065/decimation)),center=Math.floor(time*sampleRate),start=Math.max(0,Math.min(mono.length-count*decimation,center-Math.floor(count*decimation/2))),values=new Float32Array(count);let mean=0;for(let j=0;j<count;j++){const v=mono[start+j*decimation];values[j]=v;mean+=v}mean/=Math.max(1,count);let energy=0;for(let j=0;j<count;j++){values[j]-=mean;energy+=values[j]*values[j]}if(energy<1e-7)return 0;const minLag=Math.max(2,Math.floor(sampleRate/1000/decimation)),maxLag=Math.min(count-3,Math.ceil(sampleRate/75/decimation));let best=0;for(let lag=minLag;lag<=maxLag;lag++){let cross=0,left=0,right=0;for(let j=0;j<count-lag;j++){const a=values[j],b=values[j+lag];cross+=a*b;left+=a*a;right+=b*b}const score=cross/Math.sqrt(Math.max(1e-12,left*right));if(score>best)best=score}return best}
-    for(let i=2;i<length-2;i++){if(onset[i]<softThreshold||onset[i]<onset[i-1]||onset[i]<onset[i+1])continue;const raw=i*step,confidence=periodicity(raw);if(confidence<.16)continue;const grid=bestPhase+Math.round((raw-bestPhase)/subdivision)*subdivision;const snapped=Math.abs(raw-grid)<subdivision*.28?grid:raw;candidates.push({time:Math.max(0,Math.min(duration,snapped)),strength:onset[i],periodicity:confidence})}
-    candidates.sort((a,b)=>a.time-b.time);const dedup=[];for(const item of candidates){if(!dedup.length||item.time-dedup[dedup.length-1].time>=.075){dedup.push(item)}else if(item.strength>dedup[dedup.length-1].strength){dedup[dedup.length-1]=item}}
-    const cap=Math.min(1200,Math.max(160,Math.ceil(duration*5))),stride=Math.max(1,Math.ceil(dedup.length/cap));
-    const selected=dedup.filter((_,i)=>i%stride===0),unique=[],recent=[];for(const item of selected){const time=Number(item.time.toFixed(3));while(recent.length&&time-recent[0]>=.48)recent.shift();if(recent.length>=4)continue;if(!unique.length||time-unique[unique.length-1]>=.105){unique.push(time);recent.push(time)}}
+    for(let i=2;i<length-2;i++){
+      if(onset[i]<softThreshold||onset[i]<onset[i-1]||onset[i]<onset[i+1])continue;
+      const raw=i*step,confidence=periodicity(raw);
+      // A short, non-periodic spike is usually a clap/noise transient. Keep
+      // pitched plucks and vocal/instrument attacks, but reject weak noise.
+      if(confidence<.18&&onset[i]<softThreshold*1.45)continue;
+      const grid=bestPhase+Math.round((raw-bestPhase)/subdivision)*subdivision;
+      const snapped=Math.abs(raw-grid)<subdivision*.28?grid:raw;
+      candidates.push({time:Math.max(0,Math.min(duration,snapped)),strength:onset[i],periodicity:confidence})
+    }
+    candidates.sort((a,b)=>a.time-b.time);
+    const dedup=[];
+    for(const item of candidates){
+      if(!dedup.length||item.time-dedup[dedup.length-1].time>=.075)dedup.push(item);
+      else if(item.strength*(.7+item.periodicity)>dedup[dedup.length-1].strength*(.7+dedup[dedup.length-1].periodicity))dedup[dedup.length-1]=item
+    }
+    // Select by musical salience instead of every Nth item. This preserves
+    // strong tar/vocal attacks while enforcing a playable density globally.
+    const ranked=[...dedup].sort((a,b)=>(b.strength*(.7+b.periodicity))-(a.strength*(.7+a.periodicity)));
+    const selected=[];
+    for(const item of ranked){
+      if(selected.some(other=>Math.abs(other.time-item.time)<.115))continue;
+      const inWindow=selected.filter(other=>item.time>=other.time&&item.time-other.time<.70).length;
+      if(inWindow>=4)continue;
+      selected.push(item)
+    }
+    selected.sort((a,b)=>a.time-b.time);
+    const unique=selected.map(item=>Number(item.time.toFixed(3)));
     const scale=scales[$('mode').value]||scales.آزاد;
     function goertzelPitch(time){const center=Math.floor(time*sampleRate),size=Math.min(4096,Math.floor(sampleRate*.09)),start=Math.max(0,Math.min(mono.length-size,center-size/2));let bestMidi=60,best=-1;
       for(let octave=3;octave<=5;octave++)for(const pitchClass of [...new Set(scale.map(note=>note%12))]){const midi=octave*12+pitchClass,freq=440*Math.pow(2,(midi-69)/12),omega=2*Math.PI*freq/sampleRate,coefficient=2*Math.cos(omega);let s0=0,s1=0,s2=0;for(let i=0;i<size;i++){s0=mono[start+i]+coefficient*s1-s2;s2=s1;s1=s0}const power=s1*s1+s2*s2-coefficient*s1*s2;if(power>best){best=power;bestMidi=midi}}
@@ -90,15 +114,16 @@
     const pitches=unique.map(time=>goertzelPitch(time));
     const types=[],durations=[];
     for(let i=0;i<unique.length;i++){
-      const current=unique[i],gap=i+1<unique.length?unique[i+1]-current:beat;
+      const current=unique[i],gap=i+1<unique.length?unique[i+1]-current:beat,source=selected[i]||{};
       const frameIndex=Math.max(0,Math.min(length-1,Math.round(current/step)));
-      const localStrength=onset[frameIndex]||0,localEnergy=energy[frameIndex]||0;
-      let sustainEnd=current,activeFrames=0;const floor=Math.max(positive.length?positive[Math.floor(positive.length*.12)]||0:0,localEnergy*.30);
+      const localStrength=Math.max(onset[frameIndex]||0,Number(source.strength)||0),localEnergy=energy[frameIndex]||0,harmonicity=Number(source.periodicity)||0;
+      let sustainEnd=current,activeFrames=0;const floor=Math.max(positive.length?positive[Math.floor(positive.length*.12)]||0:0,localEnergy*.34);
       for(let f=frameIndex+1;f<length&&f*step<=Math.min(duration,current+7.5);f++){if(energy[f]>=floor){activeFrames++;sustainEnd=f*step}else if(f*step-sustainEnd>.20)break}
       const sustainedFor=sustainEnd-current;
-      if(sustainedFor>=Math.max(.62,beat*.78)&&localStrength>=softThreshold*.45){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,sustainedFor)).toFixed(3)))}
+      const sustainedFrames=Math.max(1,Math.round(sustainedFor/step));
+      if(sustainedFor>=Math.max(.62,beat*.78)&&localStrength>=softThreshold*.45&&(harmonicity>=.20||sustainedFrames>=Math.round(.95/step))){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,sustainedFor)).toFixed(3)))}
       else if(gap<beat*.48){types.push('tap');durations.push(0)}
-      else if(gap>beat*1.35&&localStrength>=softThreshold*.82){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,gap*.88)).toFixed(3)))}
+      else if(gap>beat*1.35&&localStrength>=softThreshold*.82&&harmonicity>=.28){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,gap*.88)).toFixed(3)))}
       else{types.push('tap');durations.push(0)}
     }
     return {bpm:Math.round(bpm),duration:Number(duration.toFixed(2)),beats:unique,notes:pitches,types,durations};
