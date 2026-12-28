@@ -112,26 +112,73 @@
       for(let octave=3;octave<=5;octave++)for(const pitchClass of [...new Set(scale.map(note=>note%12))]){const midi=octave*12+pitchClass,freq=440*Math.pow(2,(midi-69)/12),omega=2*Math.PI*freq/sampleRate,coefficient=2*Math.cos(omega);let s0=0,s1=0,s2=0;for(let i=0;i<size;i++){s0=mono[start+i]+coefficient*s1-s2;s2=s1;s1=s0}const power=s1*s1+s2*s2-coefficient*s1*s2;if(power>best){best=power;bestMidi=midi}}
       return bestMidi}
     const pitches=unique.map(time=>goertzelPitch(time));
-    const types=[],durations=[];
+    const rawEvents=[];
     for(let i=0;i<unique.length;i++){
       const current=unique[i],gap=i+1<unique.length?unique[i+1]-current:beat,source=selected[i]||{};
       const frameIndex=Math.max(0,Math.min(length-1,Math.round(current/step)));
       const localStrength=Math.max(onset[frameIndex]||0,Number(source.strength)||0),localEnergy=energy[frameIndex]||0,harmonicity=Number(source.periodicity)||0;
-      let sustainEnd=current,activeFrames=0;const floor=Math.max(positive.length?positive[Math.floor(positive.length*.12)]||0:0,localEnergy*.34);
+      let sustainEnd=current,activeFrames=0;const floor=Math.max(positive.length?positive[Math.floor(positive.length*.12)]||0:0,localEnergy*.42);
       for(let f=frameIndex+1;f<length&&f*step<=Math.min(duration,current+7.5);f++){if(energy[f]>=floor){activeFrames++;sustainEnd=f*step}else if(f*step-sustainEnd>.20)break}
       const sustainedFor=sustainEnd-current;
       const sustainedFrames=Math.max(1,Math.round(sustainedFor/step));
-      if(sustainedFor>=Math.max(.62,beat*.78)&&localStrength>=softThreshold*.45&&(harmonicity>=.20||sustainedFrames>=Math.round(.95/step))){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,sustainedFor)).toFixed(3)))}
-      else if(gap<beat*.48){types.push('tap');durations.push(0)}
-      else if(gap>beat*1.35&&localStrength>=softThreshold*.82&&harmonicity>=.28){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,gap*.88)).toFixed(3)))}
-      else{types.push('tap');durations.push(0)}
+      const holdEvidence=(harmonicity>=.20||sustainedFrames>=Math.round(.95/step));
+      const isHold=sustainedFor>=Math.max(.62,beat*.78)&&localStrength>=softThreshold*.45&&holdEvidence;
+      rawEvents.push({time:current,pitch:pitches[i],strength:localStrength,harmonicity,type:isHold?'hold':'tap',duration:isHold?Math.min(7.5,Math.max(.65,sustainedFor)):0});
     }
-    return {bpm:Math.round(bpm),duration:Number(duration.toFixed(2)),beats:unique,notes:pitches,types,durations};
+    // Convert the raw detections into a playable arrangement. A hold owns its
+    // time interval; ordinary notes cannot be placed inside it. At most two
+    // holds may overlap, which keeps chords readable without creating a wall
+    // of long notes. Weak/duplicate detections are dropped rather than being
+    // allowed to collide in the game.
+    const events=[],activeHolds=[];
+    for(const event of rawEvents){
+      while(activeHolds.length&&activeHolds[0].end<=event.time+.02)activeHolds.shift();
+      if(event.type==='hold'){
+        if(activeHolds.length>=2)continue;
+        const maxDuration=Math.min(event.duration,Math.max(.55,duration-event.time));
+        if(maxDuration<.55)continue;
+        const accepted={...event,duration:Number(maxDuration.toFixed(3))};
+        events.push(accepted);activeHolds.push({end:accepted.time+accepted.duration});activeHolds.sort((a,b)=>a.end-b.end);
+      }else{
+        // A tap inside a sustained phrase is musically ambiguous and causes
+        // visual overlap, so keep the sustained phrase and discard the tap.
+        if(activeHolds.length)continue;
+        const previous=events[events.length-1];
+        if(previous&&event.time-previous.time<.115)continue;
+        const recentTaps=events.filter(item=>item.type==='tap'&&event.time-item.time<.70);
+        if(recentTaps.length>=4)continue;
+        events.push(event);
+      }
+    }
+    const beats=events.map(item=>Number(item.time.toFixed(3))),notes=events.map(item=>item.pitch),types=events.map(item=>item.type),durations=events.map(item=>Number(item.duration.toFixed(3)));
+    return {bpm:Math.round(bpm),duration:Number(duration.toFixed(2)),beats,notes,types,durations};
+  }
+  function sanitizeChart(chart){
+    if(!chart||!Array.isArray(chart.beats))return chart;
+    const rows=chart.beats.map((time,index)=>({time:Number(time)||0,pitch:Number(chart.notes?.[index])||60,type:chart.types?.[index]==='hold'?'hold':'tap',duration:Number(chart.durations?.[index])||0,index})).sort((a,b)=>a.time-b.time||a.index-b.index);
+    const out=[],active=[],totalDuration=Number.isFinite(Number(chart.duration))?Number(chart.duration):Infinity;
+    for(const row of rows){
+      while(active.length&&active[0]<=row.time+.02)active.shift();
+      if(row.type==='hold'){
+        if(active.length>=2)continue;
+        row.duration=Math.min(8,Math.max(.55,row.duration));
+        if(row.time+row.duration>totalDuration)row.duration=Math.max(.55,totalDuration-row.time);
+        if(row.duration<.55)continue;
+        out.push(row);active.push(row.time+row.duration);active.sort((a,b)=>a-b);
+      }else{
+        if(active.length)continue;
+        if(out.length&&row.time-out[out.length-1].time<.115)continue;
+        if(out.filter(item=>item.type==='tap'&&row.time-item.time<.70).length>=4)continue;
+        out.push(row);
+      }
+    }
+    out.sort((a,b)=>a.time-b.time);
+    return {...chart,beats:out.map(row=>Number(row.time.toFixed(3))),notes:out.map(row=>row.pitch),types:out.map(row=>row.type),durations:out.map(row=>row.type==='hold'?Number(row.duration.toFixed(3)):0)};
   }
   function renderNoteEditor(selected=0){if(!chart)return;const list=$('editNote');list.textContent='';for(let i=0;i<chart.beats.length;i++){const option=document.createElement('option');option.value=String(i);option.textContent=`${toFa(i+1)} · ${toFa(chart.beats[i].toFixed(2))} ثانیه · ${chart.types[i]==='hold'?'کششی':'معمولی'}`;list.append(option)}list.value=String(Math.min(selected,Math.max(0,chart.beats.length-1)));syncNoteEditor()}
   function syncNoteEditor(){if(!chart)return;const i=Number($('editNote').value)||0;$('editNoteTime').value=chart.beats[i]?.toFixed(2)||'0';$('editNoteType').value=chart.types[i]||'tap';$('editNoteDuration').value=String(chart.durations[i]||0);$('editNoteDuration').disabled=chart.types[i]!=='hold'}
   $('editNote').addEventListener('change',syncNoteEditor);$('editNoteType').addEventListener('change',()=>{$('editNoteDuration').disabled=$('editNoteType').value!=='hold';if($('editNoteType').value==='hold'&&Number($('editNoteDuration').value)<.1)$('editNoteDuration').value='3'});
-  $('saveNoteEdit').addEventListener('click',()=>{if(!chart)return;const index=Number($('editNote').value),time=Number($('editNoteTime').value),kind=$('editNoteType').value,duration=kind==='hold'?Number($('editNoteDuration').value):0;if(!Number.isFinite(time)||time<0||time>chart.duration){status('noteEditStatus','زمان نت باید در محدودهٔ آهنگ باشد.','error');return}if(kind==='hold'&&(!Number.isFinite(duration)||duration<.1||duration>8)){status('noteEditStatus','مدت نت کششی باید بین ۰٫۱ تا ۸ ثانیه باشد.','error');return}chart.beats[index]=Number(time.toFixed(3));chart.types[index]=kind;chart.durations[index]=Number(duration.toFixed(3));const order=chart.beats.map((_,i)=>i).sort((a,b)=>chart.beats[a]-chart.beats[b]);chart.beats=order.map(i=>chart.beats[i]);chart.notes=order.map(i=>chart.notes[i]);chart.types=order.map(i=>chart.types[i]);chart.durations=order.map(i=>chart.durations[i]);$('tileStat').textContent=toFa(chart.beats.length);renderNoteEditor(order.indexOf(index));status('noteEditStatus','اصلاح نت ثبت شد و هنگام انتشار در مرحله ذخیره می‌شود.','good')});
+  $('saveNoteEdit').addEventListener('click',()=>{if(!chart)return;const index=Number($('editNote').value),time=Number($('editNoteTime').value),kind=$('editNoteType').value,duration=kind==='hold'?Number($('editNoteDuration').value):0;if(!Number.isFinite(time)||time<0||time>chart.duration){status('noteEditStatus','زمان نت باید در محدودهٔ آهنگ باشد.','error');return}if(kind==='hold'&&(!Number.isFinite(duration)||duration<.1||duration>8)){status('noteEditStatus','مدت نت کششی باید بین ۰٫۱ تا ۸ ثانیه باشد.','error');return}chart.beats[index]=Number(time.toFixed(3));chart.types[index]=kind;chart.durations[index]=Number(duration.toFixed(3));const order=chart.beats.map((_,i)=>i).sort((a,b)=>chart.beats[a]-chart.beats[b]);chart.beats=order.map(i=>chart.beats[i]);chart.notes=order.map(i=>chart.notes[i]);chart.types=order.map(i=>chart.types[i]);chart.durations=order.map(i=>chart.durations[i]);chart=sanitizeChart(chart);$('tileStat').textContent=toFa(chart.beats.length);renderNoteEditor();status('noteEditStatus','اصلاح ثبت شد؛ هم‌پوشانی‌های غیرقابل‌بازی خودکار حذف شدند.','good')});
   function fileChanged(){audioFile=audioInput.files[0]||null;pendingPublishId=null;chart=null;publishButton.disabled=true;$('resultCard').classList.add('hidden');$('previewAudio').disabled=!audioFile;if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=audioFile?URL.createObjectURL(audioFile):null;status('analysisStatus','');}
   audioInput.addEventListener('change',fileChanged);
   $('title').addEventListener('input',()=>{if(chart)publishButton.disabled=!$('title').value.trim()});
@@ -189,14 +236,14 @@
   function ext(file){const name=file.name.toLowerCase();const known=['mp3','m4a','aac','wav','ogg'];const suffix=name.includes('.')?name.split('.').pop():'';if(known.includes(suffix))return suffix;if(file.type==='audio/mpeg')return'mp3';if(file.type==='audio/mp4')return'm4a';if(file.type==='audio/wav')return'wav';if(file.type==='audio/ogg')return'ogg';throw Error('نوع فایل آهنگ پشتیبانی نمی‌شود.')}
   function logLine(message){const box=$('log');box.classList.remove('hidden');box.textContent+=`• ${message}\n`;box.scrollTop=box.scrollHeight}
   publishButton.addEventListener('click',async()=>{
-    if(!chart||!audioFile)return;publishButton.disabled=true;$('publishMeter').style.display='block';$('publishFill').style.width='4%';$('log').textContent='';status('publishStatus','در حال اتصال به مخزن عمومی…');
+    if(!chart||!audioFile)return;chart=sanitizeChart(chart);$('tileStat').textContent=toFa(chart.beats.length);publishButton.disabled=true;$('publishMeter').style.display='block';$('publishFill').style.width='4%';$('log').textContent='';status('publishStatus','در حال اتصال به مخزن عمومی…');
     try{const owner=$('owner').value.trim(),repo=$('repo').value.trim(),branch=$('branch').value.trim()||'main';const id=pendingPublishId||(pendingPublishId=slug()),extension=ext(audioFile),audioPath=`tracks/${id}.${extension}`;const audio64=await fileBase64(audioFile);$('publishFill').style.width='30%';logLine('بارگذاری فایل صوتی؛ برای فایل بزرگ ممکن است تا دو دقیقه طول بکشد');const audioResult=await putFile(audioPath,audio64,`افزودن آهنگ ${$('title').value.trim()}`);const publicBase=`https://${owner}.github.io/${repo}`;const audioUrl=`${publicBase}/${audioPath}`;let coverUrl=null;
       if(coverFile){$('publishFill').style.width='52%';logLine('بارگذاری تصویر کاور');const cover64=await fileBase64(coverFile);const coverPath=`covers/${id}.${coverFile.name.toLowerCase().split('.').pop()||'jpg'}`;const coverResult=await putFile(coverPath,cover64,`افزودن کاور ${$('title').value.trim()}`);coverUrl=`${publicBase}/${coverPath}`}
       $('publishFill').style.width='76%';logLine('به‌روزرسانی فهرست آهنگ‌های بازی');let index=await api('catalog/index.json',{query:true});let catalog={schema:1,songs:[]};if(index?.content)try{catalog=JSON.parse(decodeUtf8Base64(index.content))}catch(_){throw Error('فهرست catalog/index.json خوانده نشد؛ فایل را بررسی کن.')};if(!Array.isArray(catalog.songs))catalog.songs=[];
       const normalize=value=>String(value||'').trim().replace(/\s+/g,' ').toLocaleLowerCase('fa-IR');const title=$('title').value.trim(),artist=$('artist').value.trim();const replaced=catalog.songs.filter(item=>normalize(item.title)===normalize(title)&&normalize(item.artist)===normalize(artist)).length;
       catalog.songs=catalog.songs.filter(item=>normalize(item.title)!==normalize(title)||normalize(item.artist)!==normalize(artist));catalog.songs.push({id,title,artist,category:$('category').value,mode:$('mode').value,bpm:chart.bpm,durationSeconds:chart.duration,audioUrl,coverUrl,beats:chart.beats,notes:chart.notes,types:chart.types,durations:chart.durations});catalog.schema=1;catalog.updatedAt=new Date().toISOString();
       $('publishFill').style.width='91%';await putFile('catalog/index.json',btoa(unescape(encodeURIComponent(JSON.stringify(catalog,null,2)))),`انتشار فهرست آهنگ ${title}`,index?.sha);$('publishFill').style.width='100%';logLine(replaced?'نسخهٔ قبلی این آهنگ جایگزین شد':'آهنگ تازه به فهرست اضافه شد');const catalogUrl=`${publicBase}/catalog/index.json`;status('publishStatus',replaced?`آهنگ و مسیر تازه منتشر شدند و نسخهٔ قبلی «${title}» جایگزین شد. بازی آن را خودکار دریافت می‌کند.`:`آهنگ و مرحله منتشر شدند. بازی آن را خودکار دریافت می‌کند.`,'good');
-    }catch(error){logLine(`خطا: ${error.message||error}`);status('publishStatus',`انتشار کامل نشد: ${error.message||error}\nاگر فایل آهنگ بارگذاری شده باشد ولی فهرست به‌روز نشده باشد، دوباره انتشار را بزن؛ مسیرها تکراری نمی‌شوند.`,'error')}finally{publishButton.disabled=!chart;$('publishMeter').style.display='block'}
+    }catch(error){logLine(`خطا: ${error.message||error}`);status('publishStatus',`انتشار کامل نشد: ${error.message||error}\nاگر فایل آهنگ بارگذاری شده باشد ولی فهرست به‌روز نشده باشد، دوباره انتشار را بزن؛ مسیرها تکراری نمی‌شوند.`,'error')}finally{publishButton.disabled=!chart;setTimeout(()=>$('publishMeter').style.display='none',800)}
   });
 })();
 </script>
