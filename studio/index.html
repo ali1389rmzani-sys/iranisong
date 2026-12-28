@@ -78,7 +78,8 @@
     let bestPhase=0,bestPhaseScore=-1;
     for(let phase=0;phase<subdivision;phase+=.01){let score=0;for(let t=phase;t<Math.min(duration,12);t+=subdivision){const center=Math.round(t/step);let peak=0;for(let i=Math.max(0,center-windowFrames);i<=Math.min(length-1,center+windowFrames);i++)peak=Math.max(peak,onset[i]);score+=peak}if(score>bestPhaseScore){bestPhaseScore=score;bestPhase=phase}}
     const softThreshold=Math.max(threshold*.42,positive.length?positive[Math.floor((positive.length-1)*.18)]:0),candidates=[];
-    for(let i=2;i<length-2;i++){if(onset[i]<softThreshold||onset[i]<onset[i-1]||onset[i]<onset[i+1])continue;const raw=i*step;const grid=bestPhase+Math.round((raw-bestPhase)/subdivision)*subdivision;const snapped=Math.abs(raw-grid)<subdivision*.28?grid:raw;candidates.push({time:Math.max(0,Math.min(duration,snapped)),strength:onset[i]})}
+    function periodicity(time){const decimation=Math.max(1,Math.ceil(sampleRate/12000)),count=Math.min(720,Math.floor(sampleRate*.065/decimation)),center=Math.floor(time*sampleRate),start=Math.max(0,Math.min(mono.length-count*decimation,center-Math.floor(count*decimation/2))),values=new Float32Array(count);let mean=0;for(let j=0;j<count;j++){const v=mono[start+j*decimation];values[j]=v;mean+=v}mean/=Math.max(1,count);let energy=0;for(let j=0;j<count;j++){values[j]-=mean;energy+=values[j]*values[j]}if(energy<1e-7)return 0;const minLag=Math.max(2,Math.floor(sampleRate/1000/decimation)),maxLag=Math.min(count-3,Math.ceil(sampleRate/75/decimation));let best=0;for(let lag=minLag;lag<=maxLag;lag++){let cross=0,left=0,right=0;for(let j=0;j<count-lag;j++){const a=values[j],b=values[j+lag];cross+=a*b;left+=a*a;right+=b*b}const score=cross/Math.sqrt(Math.max(1e-12,left*right));if(score>best)best=score}return best}
+    for(let i=2;i<length-2;i++){if(onset[i]<softThreshold||onset[i]<onset[i-1]||onset[i]<onset[i+1])continue;const raw=i*step,confidence=periodicity(raw);if(confidence<.16)continue;const grid=bestPhase+Math.round((raw-bestPhase)/subdivision)*subdivision;const snapped=Math.abs(raw-grid)<subdivision*.28?grid:raw;candidates.push({time:Math.max(0,Math.min(duration,snapped)),strength:onset[i],periodicity:confidence})}
     candidates.sort((a,b)=>a.time-b.time);const dedup=[];for(const item of candidates){if(!dedup.length||item.time-dedup[dedup.length-1].time>=.075){dedup.push(item)}else if(item.strength>dedup[dedup.length-1].strength){dedup[dedup.length-1]=item}}
     const cap=Math.min(1200,Math.max(160,Math.ceil(duration*5))),stride=Math.max(1,Math.ceil(dedup.length/cap));
     const selected=dedup.filter((_,i)=>i%stride===0),unique=[];for(const item of selected){const time=Number(item.time.toFixed(3));if(!unique.length||time-unique[unique.length-1]>=.075)unique.push(time)}
@@ -91,8 +92,12 @@
     for(let i=0;i<unique.length;i++){
       const current=unique[i],gap=i+1<unique.length?unique[i+1]-current:beat;
       const frameIndex=Math.max(0,Math.min(length-1,Math.round(current/step)));
-      const localStrength=onset[frameIndex]||0;
-      if(gap<beat*.48){types.push('tap');durations.push(0)}
+      const localStrength=onset[frameIndex]||0,localEnergy=energy[frameIndex]||0;
+      let sustainEnd=current,activeFrames=0;const floor=Math.max(positive.length?positive[Math.floor(positive.length*.12)]||0:0,localEnergy*.30);
+      for(let f=frameIndex+1;f<length&&f*step<=Math.min(duration,current+7.5);f++){if(energy[f]>=floor){activeFrames++;sustainEnd=f*step}else if(f*step-sustainEnd>.20)break}
+      const sustainedFor=sustainEnd-current;
+      if(sustainedFor>=Math.max(.62,beat*.78)&&localStrength>=softThreshold*.45){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,sustainedFor)).toFixed(3)))}
+      else if(gap<beat*.48){types.push('tap');durations.push(0)}
       else if(gap>beat*1.35&&localStrength>=softThreshold*.82){types.push('hold');durations.push(Number(Math.min(7.5,Math.max(.65,gap*.88)).toFixed(3)))}
       else{types.push('tap');durations.push(0)}
     }
