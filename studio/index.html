@@ -70,6 +70,20 @@
     for(let f=0;f<length;f++){const end=Math.min(buffer.length,(f+1)*frame);let sum=0;for(let i=f*frame;i<end;i+=4)sum+=mono[i]*mono[i];energy[f]=Math.sqrt(sum/Math.max(1,Math.ceil((end-f*frame)/4)))}
     const onset=new Float32Array(length),positive=[];
     for(let i=2;i<length;i++){const local=(energy[i-1]+energy[i-2])*.5;const rise=Math.max(0,energy[i]-local*.92);onset[i]=rise;if(rise>0)positive.push(rise)}
+    // Extract a compact spectral profile for every analysis frame. The low
+    // band catches sustained voice, the mid band catches tar/plucked attacks,
+    // and the high band helps reject flat background noise. This is a small
+    // Goertzel bank so it remains usable in a browser without a server DSP.
+    const spectral=Array.from({length},()=>({low:0,mid:0,high:0,total:0,flux:0}));
+    const frequencies=[90,130,180,240,320,420,540,680,860,1080,1360,1720,2200,2900,3800];
+    function tonePower(center,freq){const count=64,stride=Math.max(1,Math.floor(sampleRate/12000)),start=Math.max(0,Math.min(mono.length-count*stride,center-Math.floor(count*stride/2)));const omega=2*Math.PI*freq/sampleRate,coefficient=2*Math.cos(omega);let s0=0,s1=0,s2=0;for(let j=0;j<count;j++){s0=mono[start+j*stride]+coefficient*s1-s2;s2=s1;s1=s0}return Math.max(0,s1*s1+s2*s2-coefficient*s1*s2)}
+    for(let f=0;f<length;f++){
+      const center=Math.min(mono.length-1,Math.floor((f+.5)*frame)),values=frequencies.map(freq=>tonePower(center,freq));
+      const low=values.slice(0,4).reduce((a,b)=>a+b,0),mid=values.slice(4,11).reduce((a,b)=>a+b,0),high=values.slice(11).reduce((a,b)=>a+b,0),total=low+mid+high+1e-9,previous=f?spectral[f-1].total:total;
+      spectral[f]={low:low/total,mid:mid/total,high:high/total,total,flux:Math.max(0,(total-previous)/total)};
+    }
+    const musicalOnset=new Float32Array(length),musicalPositive=[];
+    for(let i=2;i<length;i++){const profile=spectral[i];const value=onset[i]*(.48+profile.flux*2.4+profile.mid*.75+profile.high*.18);musicalOnset[i]=value;if(value>0)musicalPositive.push(value)}
     const step=frame/sampleRate,minLag=Math.floor(.34/step),maxLag=Math.min(Math.floor(1.25/step),Math.floor(length/2));let bestLag=Math.floor(.5/step),bestScore=-1;
     for(let lag=minLag;lag<=maxLag;lag++){let score=0;for(let i=lag;i<length;i+=2)score+=onset[i]*onset[i-lag];if(score>bestScore){bestScore=score;bestLag=lag}}
     let bpm=60/(bestLag*step);while(bpm<68)bpm*=2;while(bpm>168)bpm/=2;
@@ -77,17 +91,18 @@
     positive.sort((a,b)=>a-b);const threshold=positive.length?positive[Math.floor((positive.length-1)*.48)]:0;
     let bestPhase=0,bestPhaseScore=-1;
     for(let phase=0;phase<subdivision;phase+=.01){let score=0;for(let t=phase;t<Math.min(duration,12);t+=subdivision){const center=Math.round(t/step);let peak=0;for(let i=Math.max(0,center-windowFrames);i<=Math.min(length-1,center+windowFrames);i++)peak=Math.max(peak,onset[i]);score+=peak}if(score>bestPhaseScore){bestPhaseScore=score;bestPhase=phase}}
-    const softThreshold=Math.max(threshold*.42,positive.length?positive[Math.floor((positive.length-1)*.18)]:0),candidates=[];
+    musicalPositive.sort((a,b)=>a-b);const musicalThreshold=musicalPositive.length?musicalPositive[Math.floor((musicalPositive.length-1)*.34)]:threshold;
+    const softThreshold=Math.max(threshold*.25,musicalThreshold*.55),candidates=[];
     function periodicity(time){const decimation=Math.max(1,Math.ceil(sampleRate/12000)),count=Math.min(720,Math.floor(sampleRate*.065/decimation)),center=Math.floor(time*sampleRate),start=Math.max(0,Math.min(mono.length-count*decimation,center-Math.floor(count*decimation/2))),values=new Float32Array(count);let mean=0;for(let j=0;j<count;j++){const v=mono[start+j*decimation];values[j]=v;mean+=v}mean/=Math.max(1,count);let energy=0;for(let j=0;j<count;j++){values[j]-=mean;energy+=values[j]*values[j]}if(energy<1e-7)return 0;const minLag=Math.max(2,Math.floor(sampleRate/1000/decimation)),maxLag=Math.min(count-3,Math.ceil(sampleRate/75/decimation));let best=0;for(let lag=minLag;lag<=maxLag;lag++){let cross=0,left=0,right=0;for(let j=0;j<count-lag;j++){const a=values[j],b=values[j+lag];cross+=a*b;left+=a*a;right+=b*b}const score=cross/Math.sqrt(Math.max(1e-12,left*right));if(score>best)best=score}return best}
     for(let i=2;i<length-2;i++){
-      if(onset[i]<softThreshold||onset[i]<onset[i-1]||onset[i]<onset[i+1])continue;
+      if(musicalOnset[i]<softThreshold||musicalOnset[i]<musicalOnset[i-1]||musicalOnset[i]<musicalOnset[i+1])continue;
       const raw=i*step,confidence=periodicity(raw);
       // A short, non-periodic spike is usually a clap/noise transient. Keep
       // pitched plucks and vocal/instrument attacks, but reject weak noise.
-      if(confidence<.18&&onset[i]<softThreshold*1.45)continue;
+      if(confidence<.15&&musicalOnset[i]<softThreshold*1.55)continue;
       const grid=bestPhase+Math.round((raw-bestPhase)/subdivision)*subdivision;
       const snapped=Math.abs(raw-grid)<subdivision*.28?grid:raw;
-      candidates.push({time:Math.max(0,Math.min(duration,snapped)),strength:onset[i],periodicity:confidence})
+      const profile=spectral[i];candidates.push({time:Math.max(0,Math.min(duration,snapped)),strength:musicalOnset[i],rawStrength:onset[i],periodicity:confidence,mid:profile.mid,low:profile.low,flux:profile.flux})
     }
     candidates.sort((a,b)=>a.time-b.time);
     const dedup=[];
@@ -118,12 +133,13 @@
       const frameIndex=Math.max(0,Math.min(length-1,Math.round(current/step)));
       const localStrength=Math.max(onset[frameIndex]||0,Number(source.strength)||0),localEnergy=energy[frameIndex]||0,harmonicity=Number(source.periodicity)||0;
       let sustainEnd=current,activeFrames=0;const floor=Math.max(positive.length?positive[Math.floor(positive.length*.12)]||0:0,localEnergy*.42);
-      for(let f=frameIndex+1;f<length&&f*step<=Math.min(duration,current+7.5);f++){if(energy[f]>=floor){activeFrames++;sustainEnd=f*step}else if(f*step-sustainEnd>.20)break}
+      for(let f=frameIndex+1;f<length&&f*step<=Math.min(duration,current+4);f++){if(energy[f]>=floor){activeFrames++;sustainEnd=f*step}else if(f*step-sustainEnd>.20)break}
       const sustainedFor=sustainEnd-current;
       const sustainedFrames=Math.max(1,Math.round(sustainedFor/step));
-      const holdEvidence=(harmonicity>=.20||sustainedFrames>=Math.round(.95/step));
-      const isHold=sustainedFor>=Math.max(.62,beat*.78)&&localStrength>=softThreshold*.45&&holdEvidence;
-      rawEvents.push({time:current,pitch:pitches[i],strength:localStrength,harmonicity,type:isHold?'hold':'tap',duration:isHold?Math.min(7.5,Math.max(.65,sustainedFor)):0});
+      const tailIndex=Math.min(length-1,frameIndex+Math.max(1,Math.round(.22/step))),decay=energy[tailIndex]/Math.max(1e-8,localEnergy);
+      const holdEvidence=(harmonicity>=.22||sustainedFrames>=Math.round(1.05/step))&&(Number(source.low||0)+Number(source.mid||0)>.38);
+      const isHold=sustainedFor>=Math.max(.72,beat*.92)&&localStrength>=softThreshold*.38&&holdEvidence&&decay>.34;
+      rawEvents.push({time:current,pitch:pitches[i],strength:localStrength,harmonicity,type:isHold?'hold':'tap',duration:isHold?Math.min(4,Math.max(.72,sustainedFor)):0});
     }
     // Convert the raw detections into a playable arrangement. A hold owns its
     // time interval; ordinary notes cannot be placed inside it. At most two
@@ -135,7 +151,7 @@
       while(activeHolds.length&&activeHolds[0].end<=event.time+.02)activeHolds.shift();
       if(event.type==='hold'){
         if(activeHolds.length>=2)continue;
-        const maxDuration=Math.min(event.duration,Math.max(.55,duration-event.time));
+        const maxDuration=Math.min(4,event.duration,Math.max(.55,duration-event.time));
         if(maxDuration<.55)continue;
         const accepted={...event,duration:Number(maxDuration.toFixed(3))};
         events.push(accepted);activeHolds.push({end:accepted.time+accepted.duration});activeHolds.sort((a,b)=>a.end-b.end);
@@ -167,7 +183,9 @@
         out.push(row);active.push(row.time+row.duration);active.sort((a,b)=>a-b);
       }else{
         if(active.length)continue;
-        if(out.length&&row.time-out[out.length-1].time<.115)continue;
+        const sameTime=out.filter(item=>Math.abs(item.time-row.time)<.025).length;
+        if(sameTime>=2)continue;
+        if(sameTime===0&&out.length&&row.time-out[out.length-1].time<.115)continue;
         if(out.filter(item=>item.type==='tap'&&row.time-item.time<.70).length>=4)continue;
         out.push(row);
       }
